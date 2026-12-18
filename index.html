@@ -32,8 +32,7 @@
       <div id="status">КАМЕРА НЕ ЗАПУЩЕНА</div>
     </header>
     <div id="counter">Руки: 0 · Кубик: ждёт тебя</div>
-    import {FilesetResolver, HandLandmarker} from 'https://jsdelivr.net';
-
+    <div id="cross"></div>
     <div class="panel">
       <p class="hint" id="hint">Нажми «НАЧАТЬ ИГРУ», разреши доступ к камере и покажи ладони.</p>
       <button id="start">НАЧАТЬ ИГРУ</button>
@@ -42,7 +41,10 @@
   </div>
 
   <script type="module">
-    import {FilesetResolver, HandLandmarker} from 'https://jsdelivr.net';
+    const CDN_BASE = ['https:', '', 'cdn.jsdelivr.net', 'npm', '@mediapipe', 'tasks-vision@0.10.14'].join('/');
+    const MODEL_URL = ['https:', '', 'https://googleapis.com', 'mediapipe-models', 'hand_landmarker', 'hand_landmarker', 'float16', '1', 'hand_landmarker.task'].join('/');
+
+    const { FilesetResolver, HandLandmarker } = await import(CDN_BASE + '/vision_bundle.mjs');
 
     const video = document.querySelector('#cam');
     const canvas = document.querySelector('#draw');
@@ -190,15 +192,12 @@
     }
 
     async function createTracker(vision) {
-      const base = {
-        modelAssetPath: 'https://googleapis.com'
-      };
+      const base = { modelAssetPath: MODEL_URL };
       for (const delegate of ['GPU', 'CPU']) {
         try {
           return await HandLandmarker.createFromOptions(vision, {
-            modelAssetPath: 'https://googleapis.com'
-modelAssetPath: 'https://googleapis.com'
-
+            baseOptions: { ...base, delegate },
+            runningMode: 'VIDEO',
             numHands: 2
           });
         } catch (e) {
@@ -222,10 +221,7 @@ modelAssetPath: 'https://googleapis.com'
         await video.play();
 
         statusEl.textContent = 'ЗАГРУЖАЮ ОТСЛЕЖИВАНИЕ';
-        const vision = await FilesetResolver.forVisionTasks(
-         'https://jsdelivr.net'
- 
-        );
+        const vision = await FilesetResolver.forVisionTasks(CDN_BASE + '/wasm');
         tracker = tracker || await createTracker(vision);
 
         statusEl.textContent = '● СИСТЕМА АКТИВНА';
