@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <title>VR HANDS: REALITY</title>
+  <style>
+    *{box-sizing:border-box}
+    html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#050914;color:#fff;font-family:system-ui,Arial}
+    #stage{position:fixed;inset:0;background:#050914}
+    video{position:absolute;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+    canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+    #hud{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,#030816b8,transparent 23%,transparent 72%,#030816b8)}
+    header{position:absolute;top:env(safe-area-inset-top,12px);left:0;right:0;padding:16px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+    h1{font-size:17px;letter-spacing:2px;margin:0}
+    #status{font-size:12px;color:#a8f4ff;background:#0b2434cc;border:1px solid #2dd4bf66;border-radius:20px;padding:8px 12px;white-space:nowrap}
+    .panel{position:absolute;left:16px;right:16px;bottom:calc(18px + env(safe-area-inset-bottom));text-align:center}
+    .hint{font-size:13px;color:#d4e5f6;margin:0 auto 12px;background:#071323c9;border:1px solid #ffffff22;border-radius:16px;padding:12px;max-width:420px}
+    button{pointer-events:auto;border:0;border-radius:14px;padding:14px 22px;background:linear-gradient(135deg,#15c8db,#6558f5);color:#fff;font-size:15px;font-weight:700;box-shadow:0 8px 28px #15c8db44;cursor:pointer}
+    #error{font-size:12px;color:#ffb4b4;margin-top:8px}
+    #counter{position:absolute;top:76px;left:16px;font-size:12px;color:#d4e5f6;background:#071323a8;padding:8px 11px;border-radius:12px}
+    #cross{position:absolute;left:50%;top:50%;width:14px;height:14px;border:1px solid #ffffff88;border-radius:50%;transform:translate(-50%,-50%);opacity:.5}
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <video id="cam" autoplay playsinline muted></video>
+    <canvas id="draw"></canvas>
+    <div id="hud"></div>
+    <header>
+      <h1>✦ VR HANDS: REALITY</h1>
+      <div id="status">КАМЕРА НЕ ЗАПУЩЕНА</div>
+    </header>
+    <div id="counter">Руки: 0 · Кубик: ждёт тебя</div>
+    import {FilesetResolver, HandLandmarker} from 'https://jsdelivr.net';
+
+    <div class="panel">
+      <p class="hint" id="hint">Нажми «НАЧАТЬ ИГРУ», разреши доступ к камере и покажи ладони.</p>
+      <button id="start">НАЧАТЬ ИГРУ</button>
+      <div id="error"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import {FilesetResolver, HandLandmarker} from 'https://jsdelivr.net';
+
+    const video = document.querySelector('#cam');
+    const canvas = document.querySelector('#draw');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.querySelector('#status');
+    const hintEl = document.querySelector('#hint');
+    const counterEl = document.querySelector('#counter');
+    const errEl = document.querySelector('#error');
+    const startBtn = document.querySelector('#start');
+
+    let tracker = null;
+    let stream = null;
+    let rafId = null;
+    let lastTime = -1;
+    let score = 0;
+
+    const cube = { x: 0.5, y: 0.48, size: 52, held: false, handIdx: null };
+
+    const links = [
+      [0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],
+      [5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],
+      [13,17],[17,18],[18,19],[19,20],[17,0]
+    ];
+
+    function resize() {
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = innerWidth * dpr;
+      canvas.height = innerHeight * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    addEventListener('resize', resize);
+    resize();
+
+    function point(p) {
+      return { x: (1 - p.x) * innerWidth, y: p.y * innerHeight };
+    }
+
+    function isPinching(lm) {
+      const pinchDist = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
+      const palmSize = Math.max(Math.hypot(lm[0].x - lm[9].x, lm[0].y - lm[9].y), 0.08);
+      return pinchDist / palmSize < 0.36;
+    }
+
+    function drawHand(lm, active) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.shadowBlur = 18;
+      ctx.shadowColor = active ? '#c084fc' : '#36e9ff';
+      ctx.strokeStyle = active ? '#e9d5ff' : '#55eaff';
+      ctx.lineWidth = 5;
+
+      for (const [a, b] of links) {
+        const p = point(lm[a]);
+        const q = point(lm[b]);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(q.x, q.y);
+        ctx.stroke();
+      }
+
+      ctx.shadowBlur = 12;
+      for (const p0 of lm) {
+        const p = point(p0);
+        ctx.beginPath();
+        ctx.fillStyle = '#fff';
+        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function render(res) {
+      ctx.clearRect(0, 0, innerWidth, innerHeight);
+      const hands = res.landmarks || [];
+
+      let cx = (1 - cube.x) * innerWidth;
+      let cy = cube.y * innerHeight;
+      const s = cube.size;
+
+      if (cube.held && cube.handIdx !== null && hands[cube.handIdx]) {
+        const lm = hands[cube.handIdx];
+        if (isPinching(lm)) {
+          const midX = (lm[4].x + lm[8].x) * 0.5;
+          const midY = (lm[4].y + lm[8].y) * 0.5;
+          cube.x = Math.min(0.92, Math.max(0.08, midX));
+          cube.y = Math.min(0.88, Math.max(0.12, midY));
+          cx = (1 - cube.x) * innerWidth;
+          cy = cube.y * innerHeight;
+        } else {
+          cube.held = false;
+          cube.handIdx = null;
+        }
+      }
+
+      if (!cube.held) {
+        for (let i = 0; i < hands.length; i++) {
+          const lm = hands[i];
+          if (!isPinching(lm)) continue;
+          const p = point(lm[8]);
+          if (Math.hypot(p.x - cx, p.y - cy) < 95) {
+            cube.held = true;
+            cube.handIdx = i;
+            score++;
+            const midX = (lm[4].x + lm[8].x) * 0.5;
+            const midY = (lm[4].y + lm[8].y) * 0.5;
+            cube.x = midX;
+            cube.y = midY;
+            cx = (1 - cube.x) * innerWidth;
+            cy = cube.y * innerHeight;
+            break;
+          }
+        }
+      }
+
+      hands.forEach((lm, i) => drawHand(lm, cube.held && cube.handIdx === i));
+      counterEl.textContent = `Руки: ${hands.length} · Кубик: ${score} захватов`;
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.shadowColor = cube.held ? '#22d3ee' : '#a855f7';
+      ctx.shadowBlur = cube.held ? 32 : 24;
+      ctx.fillStyle = cube.held ? '#06b6d4' : '#8b5cf6';
+      ctx.strokeStyle = '#e9d5ff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-s / 2, -s / 2, s, s, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 22px system-ui';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(cube.held ? '◈' : '✦', 0, 1);
+      ctx.restore();
+
+      if (cube.held) {
+        hintEl.textContent = 'Отлично! Держи щипок — кубик следует за рукой.';
+      } else if (hands.length) {
+        hintEl.textContent = 'Поднеси пальцы к кубику и сведи большой с указательным.';
+      } else {
+        hintEl.textContent = 'Покажи руки в кадре и сделай щипок возле кубика.';
+      }
+    }
+
+    async function createTracker(vision) {
+      const base = {
+        modelAssetPath: 'https://googleapis.com'
+      };
+      for (const delegate of ['GPU', 'CPU']) {
+        try {
+          return await HandLandmarker.createFromOptions(vision, {
+            modelAssetPath: 'https://googleapis.com'
+modelAssetPath: 'https://googleapis.com'
+
+            numHands: 2
+          });
+        } catch (e) {
+          if (delegate === 'CPU') throw e;
+        }
+      }
+    }
+
+    async function boot() {
+      startBtn.disabled = true;
+      startBtn.textContent = 'ЗАГРУЗКА…';
+      errEl.textContent = '';
+
+      try {
+        stream?.getTracks().forEach(t => t.stop());
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        video.srcObject = stream;
+        await video.play();
+
+        statusEl.textContent = 'ЗАГРУЖАЮ ОТСЛЕЖИВАНИЕ';
+        const vision = await FilesetResolver.forVisionTasks(
+         'https://jsdelivr.net'
+ 
+        );
+        tracker = tracker || await createTracker(vision);
+
+        statusEl.textContent = '● СИСТЕМА АКТИВНА';
+        hintEl.textContent = 'Покажи ладони камере — виртуальные контуры повторяют движения!';
+        startBtn.style.display = 'none';
+        cancelAnimationFrame(rafId);
+        loop();
+      } catch (e) {
+        console.error(e);
+        errEl.textContent = 'Не удалось запустить: ' + (e.message || e) + '. Открой страницу по HTTPS и разреши камеру.';
+        statusEl.textContent = 'ОШИБКА';
+        startBtn.disabled = false;
+        startBtn.textContent = 'ПОПРОБОВАТЬ СНОВА';
+      }
+    }
+
+    function loop() {
+      if (video.readyState >= 2 && video.currentTime !== lastTime) {
+        lastTime = video.currentTime;
+        try {
+          render(tracker.detectForVideo(video, performance.now()));
+        } catch (e) {
+          console.warn(e);
+        }
+      }
+      rafId = requestAnimationFrame(loop);
+    }
+
+    addEventListener('pagehide', () => {
+      cancelAnimationFrame(rafId);
+      stream?.getTracks().forEach(t => t.stop());
+    });
+
+    startBtn.addEventListener('click', boot);
+  </script>
+</body>
+</html>
